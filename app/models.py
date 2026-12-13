@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime, timezone
 from sqlalchemy import (Column, Integer, String, Boolean, Enum, ForeignKey, DateTime, Time, Text,
-                        UniqueConstraint, CheckConstraint, ForeignKeyConstraint, Index, func, true)
+                        UniqueConstraint, CheckConstraint, ForeignKeyConstraint, Index, func, text, true)
 from sqlalchemy.orm import relationship
 from app.database import Base
 
@@ -260,6 +260,51 @@ class BarberService(Base):
     created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now())
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now,
                         server_default=func.now())
+
+
+# ==========================================
+# BLOQUE HE — horario especial por fecha (migración he_special_schedules)
+# ==========================================
+
+SPECIAL_EMPLOYEE_WHERE = text("employee_id IS NOT NULL")
+SPECIAL_GLOBAL_WHERE = text("employee_id IS NULL")
+
+
+class SpecialSchedule(Base):
+    """Horario de UN día que reemplaza al semanal: el de un barbero o (employee_id NULL) el de toda la barbería.
+    Prioridad en la reserva: el del barbero > el de toda la barbería > el semanal. Los bloqueos de
+    schedule_exceptions se siguen aplicando encima. Uno por (fecha, barbero) y uno por (fecha, toda la barbería):
+    como en PostgreSQL dos NULL no chocan en un UNIQUE común, son dos índices únicos parciales."""
+    __tablename__ = "special_schedules"
+    __table_args__ = (
+        CheckConstraint("shift1_start < shift1_end", name="ck_special_schedules_shift1"),
+        CheckConstraint("(shift2_start IS NULL AND shift2_end IS NULL) OR "
+                        "(shift2_start IS NOT NULL AND shift2_end IS NOT NULL AND shift2_start < shift2_end "
+                        "AND shift2_start >= shift1_end)", name="ck_special_schedules_shift2"),
+        Index("uq_special_schedules_employee", "business_id", "date", "employee_id", unique=True,
+              postgresql_where=SPECIAL_EMPLOYEE_WHERE, sqlite_where=SPECIAL_EMPLOYEE_WHERE),
+        Index("uq_special_schedules_global", "business_id", "date", unique=True,
+              postgresql_where=SPECIAL_GLOBAL_WHERE, sqlite_where=SPECIAL_GLOBAL_WHERE),
+        Index("ix_special_schedules_date", "business_id", "date"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    business_id = Column(Integer, ForeignKey("businesses.id", name="fk_special_schedules_business_id",
+                                             ondelete="RESTRICT"), nullable=False)
+    date = Column(String(10), nullable=False)            # AAAA-MM-DD, como appointments y schedule_exceptions
+    employee_id = Column(Integer, ForeignKey("users.id", name="fk_special_schedules_employee_id",
+                                             ondelete="RESTRICT"), nullable=True)   # NULL = toda la barbería
+    shift1_start = Column(Time, nullable=False)
+    shift1_end = Column(Time, nullable=False)
+    shift2_start = Column(Time, nullable=True)
+    shift2_end = Column(Time, nullable=True)
+    created_by_id = Column(Integer, ForeignKey("users.id", name="fk_special_schedules_created_by_id",
+                                               ondelete="RESTRICT"), nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now,
+                        server_default=func.now())
+
+    employee = relationship("User", foreign_keys=[employee_id])
 
 
 class SchemaMigration(Base):

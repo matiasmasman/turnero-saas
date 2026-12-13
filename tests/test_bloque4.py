@@ -376,7 +376,7 @@ def test_migracion_agrega_las_columnas_y_no_toca_los_turnos(old_db, events):
     assert scalar(old_db, "SELECT COUNT(*) FROM appointments WHERE cancelled_by_id IS NOT NULL "
                           "OR cancelled_at IS NOT NULL") == 0
     assert scalar(old_db, "SELECT COUNT(*) FROM schema_migrations WHERE id = 'b4_cancelled_by'") == 1
-    assert schema_guard.missing_migrations(old_db) == []
+    assert schema_guard.missing_migrations(old_db) == ["he_special_schedules"]   # la del Bloque HE va después
     [event] = [e for e in events if e["event_type"] == "SCHEMA_MIGRATION_APPLIED"]
     assert event["metadata"]["migration_id"] == "b4_cancelled_by"
     assert SECRET_NAME not in str(event) and SECRET_PHONE not in str(event)
@@ -425,10 +425,10 @@ def test_base_nueva_hecha_con_el_modelo_no_agrega_columnas(tmp_path):
         for migration_id in ("e3a_catalogo", "e3e_service_ids"):
             conn.execute(text("INSERT INTO schema_migrations (id, applied_at) VALUES (:i, CURRENT_TIMESTAMP)"),
                          {"i": migration_id})
-    assert schema_guard.missing_migrations(engine) == ["b4_cancelled_by"]
+    assert schema_guard.missing_migrations(engine) == ["b4_cancelled_by", "he_special_schedules"]
     result = mig.migrate(engine, out=quiet)
     assert result["status"] == "applied" and result["columns_added"] == []
-    schema_guard.ensure_schema_ready(engine)
+    assert schema_guard.missing_migrations(engine) == ["he_special_schedules"]   # la del Bloque HE va después
     engine.dispose()
 
 
@@ -436,7 +436,7 @@ def test_la_app_no_arranca_sin_b4(old_db):
     with pytest.raises(RuntimeError, match="scripts.migrate_b4"):
         schema_guard.ensure_schema_ready(old_db)
     mig.migrate(old_db, out=quiet)
-    schema_guard.ensure_schema_ready(old_db)
+    assert schema_guard.missing_migrations(old_db) == ["he_special_schedules"]   # la del Bloque HE va después
 
 
 def test_cli_dry_run_y_aplicar(old_db, monkeypatch, capsys):
@@ -451,7 +451,8 @@ def test_cli_dry_run_y_aplicar(old_db, monkeypatch, capsys):
 
 
 def test_el_orden_de_las_migraciones():
-    assert schema_guard.REQUIRED_MIGRATIONS == ["e3a_catalogo", "e3e_service_ids", "b4_cancelled_by"]
+    assert schema_guard.REQUIRED_MIGRATIONS == ["e3a_catalogo", "e3e_service_ids", "b4_cancelled_by",
+                                                "he_special_schedules"]
     assert "scripts.migrate_b4 --dry-run" in schema_guard.HOW_TO_MIGRATE
 
 
@@ -501,5 +502,5 @@ def test_cancelar_avisa_que_el_cliente_no_recibe_aviso_y_maneja_el_409():
 
 
 def test_versiones_de_cache_subidas():
-    assert 'href="css/panel.css?v=14"' in PANEL_HTML and 'src="js/panel.js?v=15"' in PANEL_HTML
+    assert 'href="css/panel.css?v=15"' in PANEL_HTML and 'src="js/panel.js?v=16"' in PANEL_HTML   # subidas en HE
     assert 'src="js/my-services.js?v=3"' in PANEL_HTML and 'src="js/owner-catalog.js?v=2"' in PANEL_HTML

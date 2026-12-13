@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Panel de Barberos - Men's Club</title>
-    <link rel="stylesheet" href="css/panel.css?v=14">
+    <link rel="stylesheet" href="css/panel.css?v=15">
     <link rel="apple-touch-icon" href="icono.png?v=1">
 </head>
 
@@ -247,6 +247,15 @@
                     </div>
                 </div>
 
+                <!-- Bloque HE: dos formas de cambiar un día. "Bloquear horario" es lo de siempre. -->
+                <div class="exc-mode-switch" role="tablist" aria-label="Qué querés cargar">
+                    <button type="button" id="excModeBlock" class="exc-mode-btn is-active" role="tab"
+                            aria-selected="true" aria-controls="excBlockPane">Bloquear horario</button>
+                    <button type="button" id="excModeSpecial" class="exc-mode-btn" role="tab"
+                            aria-selected="false" aria-controls="specialPane">Horario especial</button>
+                </div>
+
+                <div id="excBlockPane" role="tabpanel" aria-labelledby="excModeBlock">
                 <form id="exceptionForm" class="exception-form-box">
                     <div class="exc-hint">
                         <span>Para bloquear el día completo, elegí la fecha y dejá vacíos los campos de hora.</span>
@@ -281,6 +290,58 @@
                     <div class="upcoming-header">Próximos bloqueos</div>
                     <div id="exceptionsList" class="exceptions-list-box">
                         <p class="empty-exceptions">No hay excepciones programadas.</p>
+                    </div>
+                </div>
+                </div>
+
+                <div id="specialPane" role="tabpanel" aria-labelledby="excModeSpecial" hidden>
+                    <form id="specialForm" class="exception-form-box" novalidate>
+                        <div class="exc-hint">
+                            <span>Ese día se usa este horario en lugar del semanal. Si cargás la misma fecha otra vez, se reemplaza.</span>
+                        </div>
+
+                        <p id="spEditing" class="sp-editing" hidden></p>
+
+                        <div class="exception-grid">
+                            <div class="exc-field exc-field-full">
+                                <label for="spDate">FECHA</label>
+                                <input type="date" id="spDate" required>
+                            </div>
+                            <div class="exc-field">
+                                <label for="spS1Start">TURNO 1 DESDE</label>
+                                <input type="time" id="spS1Start" step="300" required>
+                            </div>
+                            <div class="exc-field">
+                                <label for="spS1End">TURNO 1 HASTA</label>
+                                <input type="time" id="spS1End" step="300" required>
+                            </div>
+                            <div class="exc-field">
+                                <label for="spS2Start">TURNO 2 DESDE (OPCIONAL)</label>
+                                <input type="time" id="spS2Start" step="300">
+                            </div>
+                            <div class="exc-field">
+                                <label for="spS2End">TURNO 2 HASTA (OPCIONAL)</label>
+                                <input type="time" id="spS2End" step="300">
+                            </div>
+                        </div>
+
+                        <div id="spGlobalWrapper" class="exc-global-check" hidden>
+                            <label class="exc-checkbox-card">
+                                <input type="checkbox" id="spGlobal">
+                                <span>Toda la barbería</span>
+                            </label>
+                        </div>
+
+                        <button type="submit" id="spSave" class="btn-add-exception">Guardar horario especial</button>
+                        <button type="button" id="spCancelEdit" class="sp-cancel-edit" hidden>Cancelar edición</button>
+                        <p id="spStatus" class="my-services-status" role="status" hidden></p>
+                    </form>
+
+                    <div class="upcoming-blocks">
+                        <div class="upcoming-header">Próximos horarios especiales</div>
+                        <div id="specialList" class="exceptions-list-box">
+                            <p class="empty-exceptions">No hay horarios especiales cargados.</p>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -364,7 +425,7 @@
         </section>
     </div>
 
-    <script src="js/panel.js?v=15"></script>
+    <script src="js/panel.js?v=16"></script>
     <script src="js/my-services.js?v=3"></script>
     <script src="js/owner-catalog.js?v=2"></script>
 </body>

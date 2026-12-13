@@ -10,9 +10,12 @@ Entrega 3e: la reserva usa el catálogo.
   sus turnos. Un segundo pedido para el mismo barbero espera a que el primero termine y, cuando sigue,
   ya ve el turno nuevo: recibe 409. En SQLite (solo desarrollo) no hay bloqueo de filas: ver la propuesta 3e.
 - "Ahora" es siempre catalog.now_local() (hora del negocio), para los horarios y para reservar.
+- Bloque HE: el horario de un barbero en una fecha sale de effective_schedule(): su horario especial de esa fecha,
+  si no el de toda la barbería, si no el semanal. Los bloqueos (schedule_exceptions) se aplican encima.
 """
 import random
 import traceback
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Dict, List, Optional, Tuple
 
@@ -25,8 +28,8 @@ from app.catalog import PRICE_MIN, CatalogError, public_business_id, quote_price
 from app.core.request_info import log_extra
 from app.core.telemetry import sec_logger
 from app.database import get_db
-from app.models import (Appointment, BarberService, Discount, DiscountPrice, ScheduleException, Service, User,
-                        UserRole, WorkingHours)
+from app.models import (Appointment, BarberService, Discount, DiscountPrice, ScheduleException, Service,
+                        SpecialSchedule, User, UserRole, WorkingHours)
 from app.schemas import (AppointmentCreate, PublicAppointmentOut, PublicBarberOut, PublicCatalogOut,
                          PublicDiscountOut, PublicServiceOut, parse_iso_date)
 from app.whatsapp import create_optin_link
@@ -253,17 +256,67 @@ def _targets(db: Session, business_id: int, service_id: int, employee_id: Option
     return barbers
 
 
-def _day_data(db: Session, day_str: str):
+def _day_data(db: Session, business_id: int, day_str: str):
     exceptions = db.query(ScheduleException).filter(ScheduleException.date == day_str).all()
     appointments = db.query(Appointment).filter(Appointment.date == day_str,
                                                 Appointment.status == "confirmed").all()
-    return exceptions, appointments
+    return exceptions, appointments, day_specials(db, business_id, day_str)
 
 
-def _schedule(db: Session, employee_id: int, day: date) -> Optional[WorkingHours]:
+# ---------- Horario de un barbero en una fecha (Bloque HE) ----------
+@dataclass(frozen=True)
+class DaySchedule:
+    """El horario especial de un día, con los mismos atributos que WorkingHours (lo de arriba no cambia)."""
+    shift1_start: time
+    shift1_end: time
+    shift2_start: Optional[time] = None
+    shift2_end: Optional[time] = None
+    is_working: bool = True
+
+
+def day_specials(db: Session, business_id: int, day_str: str) -> Dict[Optional[int], SpecialSchedule]:
+    """Los horarios especiales del negocio para esa fecha, por barbero (None = toda la barbería)."""
+    rows = db.query(SpecialSchedule).filter(SpecialSchedule.business_id == business_id,
+                                            SpecialSchedule.date == day_str).all()
+    return {row.employee_id: row for row in rows}
+
+
+def effective_schedule(db: Session, employee_id: int, day: date,
+                       specials: Dict[Optional[int], SpecialSchedule]):
+    """El horario del barbero ese día: su especial > el de toda la barbería > el semanal (si ese día trabaja).
+    None = no trabaja. El de toda la barbería vale aunque ese día de la semana el barbero no trabaje."""
+    special = specials.get(employee_id) or specials.get(None)
+    if special is not None:
+        return DaySchedule(special.shift1_start, special.shift1_end, special.shift2_start, special.shift2_end)
     return db.query(WorkingHours).filter(WorkingHours.employee_id == employee_id,
                                          WorkingHours.day_of_week == day.weekday(),
                                          WorkingHours.is_working.is_(True)).first()
+
+
+def appointments_outside(db: Session, business_id: int, day_str: str, employee_id: Optional[int]) -> int:
+    """Cuántos turnos confirmados de esa fecha quedan fuera del horario que AHORA resulta para los barberos a los
+    que les cambió: el de employee_id, o (None = cambió el de toda la barbería) todos los que no tienen su propio
+    horario especial ese día (a esos el de toda la barbería no les cambia nada). No mira los bloqueos: solo los
+    turnos de trabajo."""
+    query = db.query(Appointment).filter(Appointment.date == day_str, Appointment.status == "confirmed")
+    if employee_id is not None:
+        query = query.filter(Appointment.employee_id == employee_id)
+    appts = query.all()
+    if not appts:
+        return 0
+    day = date.fromisoformat(day_str)
+    specials = day_specials(db, business_id, day_str)
+    if employee_id is None:
+        appts = [a for a in appts if a.employee_id not in specials]
+    schedules = {}
+    outside = 0
+    for appt in appts:
+        if appt.employee_id not in schedules:
+            schedules[appt.employee_id] = effective_schedule(db, appt.employee_id, day, specials)
+        start = parse_time(appt.time)
+        if start is None or not fits_in_working_shifts(schedules[appt.employee_id], start, appt.duration or 30):
+            outside += 1
+    return outside
 
 
 def _last_day(now: datetime) -> date:
@@ -331,11 +384,11 @@ def get_available_slots(
     if not now.date() <= day <= _last_day(now):
         return []
 
-    exceptions, day_appointments = _day_data(db, day.isoformat())
+    exceptions, day_appointments, specials = _day_data(db, business_id, day.isoformat())
     slots = set()
     for emp_id, (barber, duration) in targets.items():
         emp_appts = [a for a in day_appointments if a.employee_id == emp_id]
-        slots.update(get_barber_available_slots(barber, _schedule(db, emp_id, day), duration,
+        slots.update(get_barber_available_slots(barber, effective_schedule(db, emp_id, day, specials), duration,
                                                 exceptions, emp_appts))
     return [s.strftime("%H:%M") for s in sorted(slots) if datetime.combine(day, s) > now]
 
@@ -389,12 +442,13 @@ def create_appointment(
         # Bloqueo ANTES de mirar los turnos del día: lo que se lee de acá en adelante ya incluye
         # cualquier reserva de estos barberos que haya terminado mientras esperábamos.
         _lock_barbers(db, list(targets))
-        exceptions, day_appointments = _day_data(db, day.isoformat())
+        exceptions, day_appointments, specials = _day_data(db, business_id, day.isoformat())
 
         free, problems = [], []
         for emp_id, (barber, duration) in targets.items():
             emp_appts = [a for a in day_appointments if a.employee_id == emp_id]
-            problem = _slot_problem(_schedule(db, emp_id, day), exceptions, emp_appts, emp_id, start, duration)
+            problem = _slot_problem(effective_schedule(db, emp_id, day, specials), exceptions, emp_appts, emp_id,
+                                    start, duration)
             if problem is None:
                 free.append((barber, duration, len(emp_appts)))
             else:

@@ -2,11 +2,15 @@ import calendar
 from typing import Annotated, List, Optional, Literal
 from datetime import timedelta
 from fastapi import APIRouter, HTTPException, Depends, Path, status, Query, Request, Response
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from app import catalog
+from app.catalog import current_business_id
 from app.database import get_db
-from app.models import User, UserRole, Appointment, WorkingHours, ScheduleException, WaNotification, utc_now
+from app.models import (User, UserRole, Appointment, WorkingHours, ScheduleException, SpecialSchedule, WaNotification,
+                        utc_now)
+from app.routers.appointments import STAFF_ROLES, _lock_barbers, appointments_outside
 from app.schemas import (
     UserResponse,
     AppointmentResponse,
@@ -16,6 +20,10 @@ from app.schemas import (
     ExceptionResponse,
     ChartPointItem,
     MetricsResponse,
+    SpecialScheduleSave,
+    SpecialScheduleOut,
+    SpecialScheduleSaved,
+    SpecialScheduleDeleted,
 )
 from app.dependencies import get_staff
 from app.core.request_info import log_extra
@@ -68,9 +76,21 @@ def get_working_days_config(
     else:
         team_days = sorted(my_days)
 
+    # Bloque HE (D1): fechas desde hoy con un horario especial que aplica (el propio o el de toda la barbería;
+    # para el dueño con "Todo el local", el de cualquiera). La agenda muestra esos días aunque no estén en el semanal.
+    today_str = catalog.now_local().date().isoformat()
+    special_rows = db.query(SpecialSchedule.date, SpecialSchedule.employee_id).filter(
+        SpecialSchedule.business_id == current_business_id(current_user),
+        SpecialSchedule.date >= today_str,
+    ).all()
+    my_special = sorted({d for d, emp in special_rows if emp is None or emp == current_user.id})
+    team_special = sorted({d for d, _ in special_rows}) if current_user.role == UserRole.OWNER else my_special
+
     return {
         "my_working_days": sorted(my_days),
-        "team_working_days": team_days
+        "team_working_days": team_days,
+        "my_special_dates": my_special,
+        "team_special_dates": team_special,
     }
 
 # ==========================================
@@ -364,6 +384,184 @@ def delete_exception(
     )
 
     return {"message": "Excepción eliminada correctamente"}
+
+# ==========================================
+# HORARIO ESPECIAL POR FECHA (Bloque HE)
+# Reemplaza el horario semanal de ese día: el de un barbero o el de toda la barbería (employee_id NULL).
+# Prioridad en la reserva: el del barbero > el de toda la barbería > el semanal (appointments.effective_schedule).
+# Permisos como /exceptions: el barbero maneja y ve lo suyo y ve el de toda la barbería; el dueño ve todo, maneja
+# lo suyo y el de toda la barbería, y puede borrar el de otro barbero.
+# ==========================================
+ALL_SHOP = "Toda la barbería"
+SAVE_RACE = "Se guardó otro horario especial para esa fecha al mismo tiempo. Probá de nuevo."
+
+
+def _hhmm(t):
+    return t.strftime("%H:%M") if t is not None else None
+
+
+def _special_out(row: SpecialSchedule, user: User, cls=SpecialScheduleOut, **extra):
+    is_owner = user.role == UserRole.OWNER
+    is_global = row.employee_id is None
+    mine = row.employee_id == user.id
+    return cls(
+        id=row.id, date=row.date,
+        shift1_start=_hhmm(row.shift1_start), shift1_end=_hhmm(row.shift1_end),
+        shift2_start=_hhmm(row.shift2_start), shift2_end=_hhmm(row.shift2_end),
+        employee_id=row.employee_id,
+        employee_name=ALL_SHOP if is_global else (row.employee.name if row.employee else "Barbero"),
+        is_global=is_global,
+        can_edit=mine or (is_global and is_owner),          # guardar siempre es "lo mío" o "toda la barbería"
+        can_delete=mine or is_owner,                        # el dueño además borra el de otro barbero
+        **extra,
+    )
+
+
+def _lock_for(db: Session, employee_id):
+    """Bloquea (PostgreSQL) las filas de los barberos a los que les cambia el horario: ese barbero, o todos los
+    activos si es de toda la barbería. Es el mismo bloqueo, en el mismo orden, que toma la reserva: un guardado y
+    una reserva del mismo barbero no se cruzan (el conteo de afectados es exacto) y dos guardados de la misma
+    fecha van uno detrás del otro (el segundo reemplaza al primero)."""
+    if employee_id is not None:
+        ids = [employee_id]
+    else:
+        ids = [u for (u,) in db.query(User.id).filter(User.is_active.is_(True), User.role.in_(STAFF_ROLES))]
+    if ids:
+        _lock_barbers(db, ids)
+
+
+def _rbac_global(request: Request, user: User, action: str, date_str: str):
+    sec_logger.warning(
+        f"Violación RBAC: {user.username} intentó {action} un horario especial de toda la barbería",
+        extra=log_extra(request, user.id, "RBAC_VIOLATION_GLOBAL_SPECIAL_SCHEDULE",
+                        {"action": action, "date": date_str}),
+    )
+    return HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                         detail="Solo el dueño puede cargar o borrar el horario especial de toda la barbería.")
+
+
+@router.get("/special-schedules", response_model=List[SpecialScheduleOut])
+def list_special_schedules(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_staff)
+):
+    today_str = catalog.now_local().date().isoformat()
+    query = db.query(SpecialSchedule).filter(SpecialSchedule.business_id == current_business_id(current_user),
+                                             SpecialSchedule.date >= today_str)
+    if current_user.role == UserRole.EMPLOYEE:
+        query = query.filter(or_(SpecialSchedule.employee_id == current_user.id,
+                                 SpecialSchedule.employee_id.is_(None)))
+    rows = query.order_by(SpecialSchedule.date.asc(), SpecialSchedule.employee_id.isnot(None),
+                          SpecialSchedule.employee_id.asc()).all()
+    return [_special_out(row, current_user) for row in rows]
+
+
+@router.put("/special-schedules", response_model=SpecialScheduleSaved)
+def save_special_schedule(
+    payload: SpecialScheduleSave,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_staff)
+):
+    """Guarda el horario especial de una fecha. Si ya había uno para esa fecha (del mismo barbero, o de toda la
+    barbería), lo reemplaza: mismo id, horas nuevas."""
+    if payload.is_global and current_user.role != UserRole.OWNER:
+        raise _rbac_global(request, current_user, "guardar", payload.date)
+    target = None if payload.is_global else current_user.id
+    business_id = current_business_id(current_user)
+    s1, e1, s2, e2 = payload.times()
+
+    def upsert():
+        _lock_for(db, target)
+        row = db.query(SpecialSchedule).filter(
+            SpecialSchedule.business_id == business_id, SpecialSchedule.date == payload.date,
+            SpecialSchedule.employee_id.is_(None) if target is None else SpecialSchedule.employee_id == target,
+        ).first()
+        replaced = row is not None
+        if row is None:
+            row = SpecialSchedule(business_id=business_id, date=payload.date, employee_id=target,
+                                  created_by_id=current_user.id)
+            db.add(row)
+        row.shift1_start, row.shift1_end, row.shift2_start, row.shift2_end = s1, e1, s2, e2
+        db.flush()
+        return row, replaced
+
+    try:
+        try:
+            row, replaced = upsert()
+        except IntegrityError:
+            # Otro guardado de la misma fecha entró entre medio (en SQLite no hay bloqueo de filas):
+            # se vuelve a intentar una vez y ahora se encuentra su fila y se reemplaza.
+            db.rollback()
+            row, replaced = upsert()
+        affected = appointments_outside(db, business_id, payload.date, target)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SAVE_RACE)
+    db.refresh(row)
+
+    sec_logger.info(
+        f"Horario especial guardado por {current_user.username} para el {payload.date}",
+        extra=log_extra(request, current_user.id, "SPECIAL_SCHEDULE_SAVED", {
+            "special_schedule_id": row.id,
+            "date": row.date,
+            "shift1": f"{_hhmm(s1)}-{_hhmm(e1)}",
+            "shift2": f"{_hhmm(s2)}-{_hhmm(e2)}" if s2 else None,
+            "is_global": target is None,
+            "employee_id": target,
+            "replaced": replaced,
+            "affected_appointments": affected,
+        }),
+    )
+    return _special_out(row, current_user, SpecialScheduleSaved, replaced=replaced, affected_appointments=affected)
+
+
+@router.delete("/special-schedules/{special_id}", response_model=SpecialScheduleDeleted)
+def delete_special_schedule(
+    special_id: ItemId,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_staff)
+):
+    business_id = current_business_id(current_user)
+    row = db.query(SpecialSchedule).filter(SpecialSchedule.id == special_id,
+                                           SpecialSchedule.business_id == business_id).first()
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Horario especial no encontrado.")
+
+    if current_user.role != UserRole.OWNER:
+        if row.employee_id is None:
+            raise _rbac_global(request, current_user, "borrar", row.date)
+        if row.employee_id != current_user.id:
+            sec_logger.warning(
+                f"Intento IDOR: {current_user.username} intentó borrar el horario especial {special_id} ajeno",
+                extra=log_extra(request, current_user.id, "IDOR_ATTEMPT_SPECIAL_SCHEDULE_DELETE",
+                                {"target_special_schedule_id": special_id, "owner_id": row.employee_id}),
+            )
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="No tenés permisos para eliminar el horario especial de otro barbero.")
+
+    target, date_str = row.employee_id, row.date
+    _lock_for(db, target)
+    deleted = db.query(SpecialSchedule).filter(SpecialSchedule.id == special_id).delete(synchronize_session=False)
+    if not deleted:                       # lo borró otro mientras esperábamos el bloqueo
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Horario especial no encontrado.")
+    affected = appointments_outside(db, business_id, date_str, target)
+    db.commit()
+
+    sec_logger.info(
+        f"Horario especial {special_id} eliminado por {current_user.username}",
+        extra=log_extra(request, current_user.id, "SPECIAL_SCHEDULE_DELETED", {
+            "special_schedule_id": special_id,
+            "date": date_str,
+            "is_global": target is None,
+            "employee_id": target,
+            "affected_appointments": affected,
+        }),
+    )
+    return SpecialScheduleDeleted(message="Horario especial eliminado.", affected_appointments=affected)
 
 # ==========================================
 # ENDPOINT DE MÉTRICAS Y FACTURACIÓN

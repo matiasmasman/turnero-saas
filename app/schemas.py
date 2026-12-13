@@ -241,6 +241,88 @@ class ExceptionCreate(BaseModel):
 
         return self
 
+# ==========================================
+# HORARIO ESPECIAL POR FECHA (Bloque HE)
+# ==========================================
+SPECIAL_DAYS_AHEAD = 365                              # se puede cargar hasta un año adelante
+HHMM_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")   # exactamente HH:MM
+
+
+def _hhmm(value: Optional[str], label: str) -> Optional[time]:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not HHMM_RE.fullmatch(value):
+        raise ValueError(f"{label}: la hora tiene que ser HH:MM (ej. 08:30).")
+    hours, minutes = int(value[:2]), int(value[3:])
+    if minutes % 5:
+        raise ValueError(f"{label}: los minutos tienen que ser múltiplos de 5 (00, 05, 10...).")
+    return time(hours, minutes)
+
+
+class SpecialScheduleSave(BaseModel):
+    """Guardar (o reemplazar) el horario especial de una fecha: del usuario logueado o, si is_global y es el
+    dueño, de toda la barbería. Turno 1 obligatorio; turno 2 completo o vacío, después del turno 1."""
+    model_config = ConfigDict(extra="forbid")
+
+    date: str
+    shift1_start: str
+    shift1_end: str
+    shift2_start: Optional[str] = None
+    shift2_end: Optional[str] = None
+    is_global: bool = False
+
+    @model_validator(mode="after")
+    def _check(self):
+        day = parse_iso_date(self.date)
+        today = catalog.now_local().date()
+        if day < today:
+            raise ValueError("La fecha ya pasó.")
+        if (day - today).days > SPECIAL_DAYS_AHEAD:
+            raise ValueError(f"Se puede cargar hasta {SPECIAL_DAYS_AHEAD} días adelante.")
+        s1, e1 = _hhmm(self.shift1_start, "Turno 1 desde"), _hhmm(self.shift1_end, "Turno 1 hasta")
+        if s1 >= e1:
+            raise ValueError("Turno 1: 'Desde' tiene que ser antes que 'Hasta'.")
+        s2 = _hhmm(self.shift2_start or None, "Turno 2 desde")
+        e2 = _hhmm(self.shift2_end or None, "Turno 2 hasta")
+        if (s2 is None) != (e2 is None):
+            raise ValueError("Turno 2: completá 'Desde' y 'Hasta', o dejá los dos vacíos.")
+        if s2 is not None:
+            if s2 >= e2:
+                raise ValueError("Turno 2: 'Desde' tiene que ser antes que 'Hasta'.")
+            if s2 < e1:
+                raise ValueError("El turno 2 tiene que empezar cuando termina el turno 1 o después.")
+        return self
+
+    def times(self):
+        """(turno 1 desde, hasta, turno 2 desde, hasta) como time; el turno 2 puede ser (None, None)."""
+        return (_hhmm(self.shift1_start, ""), _hhmm(self.shift1_end, ""),
+                _hhmm(self.shift2_start or None, ""), _hhmm(self.shift2_end or None, ""))
+
+
+class SpecialScheduleOut(BaseModel):
+    id: int
+    date: str
+    shift1_start: str                      # HH:MM
+    shift1_end: str
+    shift2_start: Optional[str] = None
+    shift2_end: Optional[str] = None
+    employee_id: Optional[int] = None
+    employee_name: str                     # "Toda la barbería" si es global
+    is_global: bool
+    can_edit: bool
+    can_delete: bool
+
+
+class SpecialScheduleSaved(SpecialScheduleOut):
+    replaced: bool
+    affected_appointments: int
+
+
+class SpecialScheduleDeleted(BaseModel):
+    message: str
+    affected_appointments: int
+
+
 class ExceptionResponse(BaseModel):
     id: int
     date: str

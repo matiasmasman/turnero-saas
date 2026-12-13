@@ -7,7 +7,7 @@ como un proceso aparte.
 Todo queda en la carpeta temporal y nada toca lo real:
 - No lee el .env (app/database.py y app/core/security.py hacen load_dotenv(override=True), que pisaría
   estas variables): se anula load_dotenv, igual que en conftest.py.
-- Base SQLite nueva en <carpeta>/e2e.db: `manage_staff init` + las migraciones e3a, e3e y b4.
+- Base SQLite nueva en <carpeta>/e2e.db: `manage_staff init` + las migraciones e3a, e3e, b4 y he.
 - Log de seguridad en <carpeta>/security.log (SECURITY_LOG_FILE), no en logs/security.log.
 - WhatsApp apagado y SECRET_KEY de prueba.
 - Escucha SOLO en 127.0.0.1, en un puerto libre que elige el sistema. Cuando está listo, escribe el
@@ -67,11 +67,13 @@ def main() -> None:
     from scripts.migrate_e3 import make_engine, migrate
     from scripts.migrate_e3e import migrate as migrate_e3e
     from scripts.migrate_b4 import migrate as migrate_b4
+    from scripts.migrate_he import migrate as migrate_he
     engine = make_engine(db_url)
     try:
         migrate(engine)
         migrate_e3e(engine)
         migrate_b4(engine)
+        migrate_he(engine)
     finally:
         engine.dispose()
 

@@ -1509,3 +1509,122 @@ select:focus {
     padding-top: 8px;
     border-top: 1px dashed var(--border-subtle);
 }
+
+/* ==========================================
+   Bloque HE · Horario especial por fecha (en "Feriados y Excepciones")
+   Selector "Bloquear horario" | "Horario especial"; formulario y lista reusan los estilos de excepciones.
+   ========================================== */
+.exc-mode-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    background-color: var(--item-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 4px;
+    margin-bottom: 16px;
+}
+
+.exc-mode-btn {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    color: var(--text-muted);
+    font-size: 0.88rem;
+    font-weight: 600;
+    padding: 10px 8px;
+    cursor: pointer;
+    width: auto;
+}
+
+.exc-mode-btn:hover {
+    color: var(--text-main);
+}
+
+.exc-mode-btn.is-active {
+    background-color: var(--surface-bg);
+    border-color: var(--primary);
+    color: var(--text-main);
+}
+
+.sp-editing {
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 0.84rem;
+    line-height: 1.4;
+    background-color: rgba(235, 214, 167, 0.10);
+    border: 1px solid rgba(235, 214, 167, 0.3);
+    color: var(--cream-accent);
+    overflow-wrap: anywhere;
+}
+
+.sp-cancel-edit {
+    width: 100%;
+    margin-top: 10px;
+    background-color: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: 9px;
+    color: #e2e8f0;
+    font-size: 0.9rem;
+    font-weight: 600;
+    padding: 11px;
+    cursor: pointer;
+}
+
+.sp-cancel-edit:hover {
+    border-color: var(--primary);
+}
+
+/* Los campos de fecha y hora no ensanchan la grilla (en un celular de 360 px se salían 12 px del recuadro,
+   también en "Bloquear horario", que usa las mismas clases). */
+.exception-grid > .exc-field,
+.exc-field input {
+    min-width: 0;
+}
+
+.special-item {
+    gap: 12px;
+}
+
+.special-item .exception-details {
+    min-width: 0;                      /* un nombre de barbero largo corta en renglones */
+}
+
+.special-item .exception-sub-text span {
+    overflow-wrap: anywhere;
+}
+
+.special-actions {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.btn-edit-special {
+    background-color: var(--surface-bg);
+    color: #e2e8f0;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.2s;
+    width: auto !important;
+}
+
+.btn-edit-special:hover {
+    border-color: var(--primary);
+}
+
+@media (max-width: 420px) {
+    .special-item {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .special-actions {
+        justify-content: flex-end;
+    }
+}

@@ -6,7 +6,9 @@ let currentUser = null;
 let currentWeekOffset = 0;
 let workingDaysConfig = {
     my_working_days: [0, 1, 2, 3, 4, 5],
-    team_working_days: [0, 1, 2, 3, 4, 5]
+    team_working_days: [0, 1, 2, 3, 4, 5],
+    my_special_dates: [],                   // Bloque HE: fechas con horario especial (se muestran en la agenda)
+    team_special_dates: []
 };
 
 let currentMetricsPeriod = 'month';
@@ -182,14 +184,41 @@ function getActiveWorkingDays() {
         : workingDaysConfig.my_working_days;
 }
 
+// Los turnos que se ven en la agenda: el dueño sin "Todo el local" ve solo los suyos.
+function visibleAppointments(appointments) {
+    const isOwner = currentUser && String(currentUser.role || '').toLowerCase() === 'owner';
+    const showAllShop = document.getElementById('onlyMineCheck')?.checked;
+    return (isOwner && !showAllShop && currentUser)
+        ? appointments.filter(app => app.employee_id === currentUser.id)
+        : appointments;
+}
+
+// Bloque HE (D1): fechas que se muestran aunque ese día de la semana no esté en el horario semanal:
+// las que tienen un horario especial que aplica y las que tienen turnos (por ejemplo, un domingo especial).
+function getExtraAgendaDates() {
+    const isOwner = currentUser && String(currentUser.role || '').toLowerCase() === 'owner';
+    const showAllShop = document.getElementById('onlyMineCheck')?.checked;
+    const special = (isOwner && showAllShop)
+        ? workingDaysConfig.team_special_dates
+        : workingDaysConfig.my_special_dates;
+    const dates = new Set(Array.isArray(special) ? special.map(String) : []);
+    visibleAppointments(allAppointmentsCache || []).forEach(app => dates.add(String(app.date)));
+    return dates;
+}
+
+function isAgendaDay(dayInfo, activeWorkingDays, extraDates) {
+    return activeWorkingDays.includes(dayInfo.dayOfWeek) || extraDates.has(dayInfo.dateStr);
+}
+
 function getMinWeekOffset(activeWorkingDays, onlyToday) {
     if (onlyToday) return 0;
 
     const todayStr = formatLocalDate(businessNow());
     const currentWeekDays = getWeekDaysArray(0);
+    const extraDates = getExtraAgendaDates();
 
     const hasRemainingWorkingDays = currentWeekDays.some(
-        d => d.dateStr >= todayStr && activeWorkingDays.includes(d.dayOfWeek)
+        d => d.dateStr >= todayStr && isAgendaDay(d, activeWorkingDays, extraDates)
     );
 
     return hasRemainingWorkingDays ? 0 : 1;
@@ -287,7 +316,12 @@ async function fetchAppointments(token) {
         // Otro error (500, 502...): se avisa y la sesión sigue (#49). Solo el 401 manda al login.
         if (!response.ok) return showAgendaError();
         const appointments = await response.json();
+        const firstClock = !businessClock;
         setBusinessClock(response.headers.get('X-Business-Now'));
+        // La primera vez que llega la hora del negocio, la semana se vuelve a elegir con ESA hora: antes se dibujó
+        // con la del navegador (showDashboard), que puede ser otro día (por ejemplo, un domingo que salta a la
+        // semana siguiente).
+        if (firstClock && businessClock) currentWeekOffset = 0;
         allAppointmentsCache = appointments;
         renderAgenda(appointments);
     } catch (error) {
@@ -331,7 +365,6 @@ function renderAgenda(appointments) {
     container.innerHTML = '';
 
     const onlyToday = document.getElementById('onlyTodayCheck')?.checked;
-    const showAllShop = document.getElementById('onlyMineCheck')?.checked;
     const now = businessNow();
     const todayStr = formatLocalDate(now);
     const nowMinutes = (now.getHours() * 60) + now.getMinutes();
@@ -362,9 +395,8 @@ function renderAgenda(appointments) {
         resetBtn.style.display = (currentWeekOffset > minOffset) ? 'inline-block' : 'none';
     }
 
-    const filteredAppts = (isOwner && !showAllShop && currentUser)
-        ? appointments.filter(app => app.employee_id === currentUser.id)
-        : appointments;
+    const filteredAppts = visibleAppointments(appointments);
+    const extraDates = getExtraAgendaDates();
 
     const groupedByDate = {};
     filteredAppts.forEach(app => {
@@ -380,7 +412,7 @@ function renderAgenda(appointments) {
 
         if (dateStr < todayStr) return;
         if (onlyToday && dateStr !== todayStr) return;
-        if (!onlyToday && !activeWorkingDays.includes(dayOfWeek)) return;
+        if (!onlyToday && !isAgendaDay(dayInfo, activeWorkingDays, extraDates)) return;
 
         visibleDaysCount++;
         const isToday = (dateStr === todayStr);
@@ -948,6 +980,7 @@ async function showExceptions() {
     }
 
     loadExceptions();
+    setupSpecialSchedules(isOwner);
 }
 
 async function loadExceptions() {
@@ -1079,5 +1112,289 @@ async function deleteException(id) {
         loadExceptions();
     } catch (err) {
         alert('Error de conexión con el servidor.');
+    }
+}
+// ==========================================
+// HORARIO ESPECIAL POR FECHA (Bloque HE)
+// Dentro de "Feriados y Excepciones": selector "Bloquear horario" | "Horario especial".
+// Todo lo que viene del servidor se muestra con textContent: los nodos se arman con createElement.
+// ==========================================
+
+const SP_WEEKDAYS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+const EXC_MODE_KEY = 'excMode';
+let specialEditing = null;          // el horario especial que se está editando (o null)
+
+function readExcMode() {
+    try { return sessionStorage.getItem(EXC_MODE_KEY) === 'special' ? 'special' : 'block'; } catch (e) { return 'block'; }
+}
+
+function setExcMode(mode) {
+    const special = mode === 'special';
+    document.getElementById('excBlockPane').hidden = special;
+    document.getElementById('specialPane').hidden = !special;
+    [['excModeBlock', !special], ['excModeSpecial', special]].forEach(([id, active]) => {
+        const btn = document.getElementById(id);
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    try { sessionStorage.setItem(EXC_MODE_KEY, special ? 'special' : 'block'); } catch (e) { /* sin almacenamiento */ }
+    if (special) loadSpecialSchedules();
+}
+
+function setupSpecialSchedules(isOwner) {
+    const wrapper = document.getElementById('spGlobalWrapper');
+    wrapper.hidden = !isOwner;
+    if (!isOwner) document.getElementById('spGlobal').checked = false;
+    document.getElementById('spDate').min = formatLocalDate(businessNow());
+    setExcMode(readExcMode());
+}
+
+// "2026-12-24" → "Jue 24/12/2026"
+function formatSpecialDate(dateStr) {
+    const [y, m, d] = String(dateStr).split('-').map(Number);
+    const weekday = SP_WEEKDAYS[new Date(y, m - 1, d).getDay()] || '';
+    return weekday + ' ' + String(d).padStart(2, '0') + '/' + String(m).padStart(2, '0') + '/' + y;
+}
+
+function specialHoursText(sp) {
+    let text = String(sp.shift1_start) + ' a ' + String(sp.shift1_end);
+    if (sp.shift2_start && sp.shift2_end) text += ' · ' + String(sp.shift2_start) + ' a ' + String(sp.shift2_end);
+    return text + ' hs';
+}
+
+// El detail de un error de la API: texto, o la lista de errores de validación (422) sin "Value error, ".
+function apiErrorText(data, fallback) {
+    const detail = data && data.detail;
+    if (typeof detail === 'string' && detail) return detail;
+    if (Array.isArray(detail) && detail.length) {
+        return detail.map(e => String((e && e.msg) || '').replace(/^Value error, /, '')).join('\n');
+    }
+    return fallback;
+}
+
+function showSpecialStatus(text, kind) {
+    const el = document.getElementById('spStatus');
+    el.textContent = text || '';
+    el.className = 'my-services-status' + (kind ? ` is-${kind}` : '');
+    el.hidden = !text;
+}
+
+// Aviso de turnos que quedan fuera del horario (no se cancela nada): al guardar, del horario nuevo;
+// al eliminar, del horario que vuelve a valer ese día.
+function affectedText(count, which) {
+    return `Atención: hay ${Number(count) || 0} turno(s) confirmado(s) fuera ${which}. ` +
+        'Revisá la agenda para avisarles por WhatsApp.';
+}
+
+function specialItem(sp) {
+    const row = document.createElement('div');
+    row.className = 'exception-item special-item';
+    row.dataset.id = String(Number(sp.id));
+
+    const details = document.createElement('div');
+    details.className = 'exception-details';
+    const main = document.createElement('div');
+    main.className = 'exception-main-text';
+    const date = document.createElement('strong');
+    date.textContent = formatSpecialDate(sp.date);
+    main.appendChild(date);
+    const sub = document.createElement('div');
+    sub.className = 'exception-sub-text';
+    const hours = document.createElement('span');
+    hours.className = 'exc-badge';
+    hours.textContent = specialHoursText(sp);
+    const who = document.createElement('span');
+    who.className = 'sp-who';
+    who.textContent = '• ' + String(sp.employee_name);
+    sub.append(hours, who);
+    details.append(main, sub);
+    row.appendChild(details);
+
+    const actions = document.createElement('div');
+    actions.className = 'special-actions';
+    if (sp.can_edit) {
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'btn-edit-special';
+        edit.textContent = 'Editar';
+        edit.addEventListener('click', () => editSpecial(sp));
+        actions.appendChild(edit);
+    }
+    if (sp.can_delete) {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'btn-delete-exc';
+        del.textContent = 'Eliminar';
+        del.addEventListener('click', () => deleteSpecial(Number(sp.id)));
+        actions.appendChild(del);
+    }
+    row.appendChild(actions);
+    return row;
+}
+
+function emptyListText(container, text) {
+    const p = document.createElement('p');
+    p.className = 'empty-exceptions';
+    p.textContent = text;
+    container.replaceChildren(p);
+}
+
+async function loadSpecialSchedules() {
+    const token = localStorage.getItem('access_token');
+    const list = document.getElementById('specialList');
+    emptyListText(list, 'Cargando...');
+    try {
+        const response = await fetch(`${API_URL}/admin/special-schedules`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (response.status === 401) return sessionExpired();
+        if (!response.ok) throw new Error('Error al obtener los horarios especiales');
+        const specials = await response.json();
+        if (!specials.length) return emptyListText(list, 'No hay horarios especiales cargados.');
+        list.replaceChildren(...specials.map(specialItem));
+    } catch (err) {
+        emptyListText(list, 'Error al cargar los horarios especiales.');
+    }
+}
+
+function resetSpecialForm() {
+    specialEditing = null;
+    ['spDate', 'spS1Start', 'spS1End', 'spS2Start', 'spS2End'].forEach(id => {
+        document.getElementById(id).value = '';
+    });
+    document.getElementById('spDate').disabled = false;
+    const global = document.getElementById('spGlobal');
+    global.checked = false;
+    global.disabled = false;
+    document.getElementById('spEditing').hidden = true;
+    document.getElementById('spCancelEdit').hidden = true;
+}
+
+// Editar: carga el horario en el formulario. La fecha y "Toda la barbería" quedan fijas (D8): para otra fecha,
+// se carga uno nuevo y se borra este.
+function editSpecial(sp) {
+    resetSpecialForm();
+    specialEditing = sp;
+    document.getElementById('spDate').value = String(sp.date);
+    document.getElementById('spDate').disabled = true;
+    document.getElementById('spS1Start').value = String(sp.shift1_start);
+    document.getElementById('spS1End').value = String(sp.shift1_end);
+    document.getElementById('spS2Start').value = sp.shift2_start ? String(sp.shift2_start) : '';
+    document.getElementById('spS2End').value = sp.shift2_end ? String(sp.shift2_end) : '';
+    const global = document.getElementById('spGlobal');
+    global.checked = Boolean(sp.is_global);
+    global.disabled = true;
+    const editing = document.getElementById('spEditing');
+    editing.textContent = 'Editando el horario especial del ' + formatSpecialDate(sp.date) + ' (' +
+        String(sp.employee_name) + '). La fecha no se cambia: para otra fecha, cargá uno nuevo.';
+    editing.hidden = false;
+    document.getElementById('spCancelEdit').hidden = false;
+    showSpecialStatus('', null);
+    document.getElementById('specialForm').scrollIntoView({ block: 'start' });
+}
+
+// Las mismas reglas que el servidor (el que decide es el servidor): devuelve el problema o null.
+function specialFormProblem(f) {
+    if (!f.date) return 'Elegí la fecha.';
+    if (!f.shift1_start || !f.shift1_end) return 'Completá el turno 1 (Desde y Hasta).';
+    const times = [f.shift1_start, f.shift1_end, f.shift2_start, f.shift2_end].filter(Boolean);
+    if (times.some(t => !/^\d{2}:\d{2}$/.test(t) || Number(t.slice(3)) % 5 !== 0)) {
+        return 'Los minutos tienen que ser múltiplos de 5 (00, 05, 10...).';
+    }
+    if (f.shift1_start >= f.shift1_end) return "Turno 1: 'Desde' tiene que ser antes que 'Hasta'.";
+    if (Boolean(f.shift2_start) !== Boolean(f.shift2_end)) {
+        return "Turno 2: completá 'Desde' y 'Hasta', o dejá los dos vacíos.";
+    }
+    if (f.shift2_start) {
+        if (f.shift2_start >= f.shift2_end) return "Turno 2: 'Desde' tiene que ser antes que 'Hasta'.";
+        if (f.shift2_start < f.shift1_end) return 'El turno 2 tiene que empezar cuando termina el turno 1 o después.';
+    }
+    return null;
+}
+
+async function refreshAgendaDays() {
+    const token = localStorage.getItem('access_token');
+    await loadWorkingDaysConfig(token);         // la agenda muestra los días con horario especial (D1)
+}
+
+document.getElementById('excModeBlock').addEventListener('click', () => setExcMode('block'));
+document.getElementById('excModeSpecial').addEventListener('click', () => setExcMode('special'));
+document.getElementById('spCancelEdit').addEventListener('click', () => {
+    resetSpecialForm();
+    showSpecialStatus('', null);
+});
+
+document.getElementById('specialForm').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    const isOwner = currentUser && String(currentUser.role || '').toLowerCase() === 'owner';
+    const form = {
+        date: document.getElementById('spDate').value,
+        shift1_start: document.getElementById('spS1Start').value,
+        shift1_end: document.getElementById('spS1End').value,
+        shift2_start: document.getElementById('spS2Start').value || null,
+        shift2_end: document.getElementById('spS2End').value || null,
+        is_global: isOwner ? document.getElementById('spGlobal').checked : false,
+    };
+    const problem = specialFormProblem(form);
+    if (problem) return showSpecialStatus(problem, 'error');
+
+    const token = localStorage.getItem('access_token');
+    const button = document.getElementById('spSave');
+    button.disabled = true;
+    try {
+        const response = await fetch(`${API_URL}/admin/special-schedules`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+            body: JSON.stringify(form)
+        });
+        if (response.status === 401) return sessionExpired();
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) return showSpecialStatus(apiErrorText(data, 'No se pudo guardar el horario especial.'), 'error');
+
+        resetSpecialForm();
+        const saved = (data.replaced ? 'Horario especial reemplazado: ' : 'Horario especial guardado: ') +
+            formatSpecialDate(data.date) + ', ' + specialHoursText(data) + '.';
+        const affected = Number(data.affected_appointments) || 0;
+        if (affected > 0) {
+            showSpecialStatus(saved + '\n' + affectedText(affected, 'de este horario'), 'warn');
+            alert('Horario especial guardado. ' + affectedText(affected, 'de este horario'));
+        } else {
+            showSpecialStatus(saved, 'ok');
+        }
+        loadSpecialSchedules();
+        refreshAgendaDays();
+    } catch (err) {
+        showSpecialStatus('Error de conexión con el servidor.', 'error');
+    } finally {
+        button.disabled = false;
+    }
+});
+
+async function deleteSpecial(id) {
+    if (!confirm('¿Querés eliminar este horario especial?')) return;
+    const token = localStorage.getItem('access_token');
+    try {
+        const response = await fetch(`${API_URL}/admin/special-schedules/${Number(id)}`, {
+            method: 'DELETE',
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (response.status === 401) return sessionExpired();
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            showSpecialStatus(apiErrorText(data, 'No se pudo eliminar el horario especial.'), 'error');
+            return loadSpecialSchedules();
+        }
+        if (specialEditing && Number(specialEditing.id) === Number(id)) resetSpecialForm();
+        const affected = Number(data.affected_appointments) || 0;
+        if (affected > 0) {
+            showSpecialStatus('Horario especial eliminado.\n' + affectedText(affected, 'del horario que vuelve a valer ese día'), 'warn');
+            alert('Horario especial eliminado. ' + affectedText(affected, 'del horario que vuelve a valer ese día'));
+        } else {
+            showSpecialStatus('Horario especial eliminado.', 'ok');
+        }
+        loadSpecialSchedules();
+        refreshAgendaDays();
+    } catch (err) {
+        showSpecialStatus('Error de conexión con el servidor.', 'error');
     }
 }

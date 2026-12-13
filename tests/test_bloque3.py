@@ -479,7 +479,7 @@ def test_con_api_docs_true_se_prenden(api_with_docs):
 # =====================================================================
 # #3 Escapado en panel.js (control estático; el de navegador está en test_navegador_bloque3.py)
 # =====================================================================
-SERVER_OBJECTS = r"\b(app|exc|item|data|dia|currentUser|appointments|exceptions|series)\b\s*(\.|\[)"
+SERVER_OBJECTS = r"\b(app|exc|item|data|dia|currentUser|appointments|exceptions|series|sp|specials)\b\s*(\.|\[)"
 SAFE_WRAPPERS = ("escapeHtml(", "Number(", "formatARS(", "formatCompactARS(")
 
 
@@ -557,6 +557,6 @@ def test_todo_401_del_panel_va_a_sesion_vencida():
 
 
 def test_versiones_de_cache_subidas():
-    assert 'src="js/panel.js?v=15"' in PANEL_HTML          # v=15 en el Bloque 4
+    assert 'src="js/panel.js?v=16"' in PANEL_HTML          # v=15 en el Bloque 4, v=16 en el Bloque HE
     assert 'src="js/my-services.js?v=3"' in PANEL_HTML
     assert 'src="js/owner-catalog.js?v=2"' in PANEL_HTML
