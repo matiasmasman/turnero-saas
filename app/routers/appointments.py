@@ -12,6 +12,9 @@ Entrega 3e: la reserva usa el catálogo.
 - "Ahora" es siempre catalog.now_local() (hora del negocio), para los horarios y para reservar.
 - Bloque HE: el horario de un barbero en una fecha sale de effective_schedule(): su horario especial de esa fecha,
   si no el de toda la barbería, si no el semanal. Los bloqueos (schedule_exceptions) se aplican encima.
+- Bloque TC (tolerancia de cierre): un turno tiene que EMPEZAR dentro de un turno de trabajo, pero puede terminar
+  hasta CLOSING_GRACE_MIN minutos después de su cierre (nunca después de la medianoche). Vale para el semanal y el
+  especial, turno 1 y turno 2. Los bloqueos y los otros turnos se respetan por el tramo completo.
 """
 import random
 import traceback
@@ -42,6 +45,9 @@ DB_ID = dict(ge=1, le=2_147_483_647)
 
 SLOT_TAKEN = "Ese horario se acaba de ocupar. Elegí otro."
 
+CLOSING_GRACE_MIN = 30           # Bloque TC: un turno puede terminar hasta 30 min después del cierre del turno de trabajo
+DAY_END_MIN = 24 * 60            # ... pero nunca después de la medianoche
+
 
 def parse_time(t) -> Optional[time]:
     if not t:
@@ -58,6 +64,11 @@ def to_minutes(t: time) -> int:
 
 def minutes_to_time(mins: int) -> time:
     return time(hour=mins // 60, minute=mins % 60)
+
+def latest_end(shift_end_min: int) -> int:
+    """Hasta qué minuto del día puede terminar un turno que empieza en un turno de trabajo que cierra en
+    shift_end_min: el cierre + CLOSING_GRACE_MIN, con tope en la medianoche (Bloque TC)."""
+    return min(shift_end_min + CLOSING_GRACE_MIN, DAY_END_MIN)
 
 def round_up_to_5(mins: int) -> int:
     """La reserva solo acepta minutos múltiplos de 5 (decisión E3): la grilla tampoco ofrece otros,
@@ -117,6 +128,9 @@ def fits_in_working_shifts(
     slot_time: time,
     duration_min: int
 ) -> bool:
+    """True si [slot_time, slot_time + duration_min) entra en un turno de trabajo: empieza dentro de él
+    (desde <= inicio < hasta) y termina, como mucho, CLOSING_GRACE_MIN después de su cierre (Bloque TC).
+    No mira bloqueos ni otros turnos: eso se controla aparte, por el tramo completo."""
     if not schedule or not schedule.is_working:
         return False
 
@@ -130,7 +144,8 @@ def fits_in_working_shifts(
         s_start = parse_time(s_start_raw)
         s_end = parse_time(s_end_raw)
         if s_start and s_end:
-            if to_minutes(s_start) <= slot_start and slot_end <= to_minutes(s_end):
+            s_end_min = to_minutes(s_end)
+            if to_minutes(s_start) <= slot_start < s_end_min and slot_end <= latest_end(s_end_min):
                 return True
 
     return False
@@ -172,7 +187,9 @@ def generate_smart_slots_for_shift(
 
     valid_slots: List[time] = []
 
-    while cursor + duration_min <= end_min:
+    # Bloque TC: el horario empieza antes del cierre y puede terminar hasta CLOSING_GRACE_MIN después;
+    # el tramo de más tampoco pisa bloqueos ni otros turnos (los blockers se miran por el tramo completo).
+    while cursor < end_min and cursor + duration_min <= latest_end(end_min):
         slot_end = cursor + duration_min
         overlapping_ends = [
             b_end for (b_start, b_end) in blockers
@@ -297,7 +314,7 @@ def appointments_outside(db: Session, business_id: int, day_str: str, employee_i
     """Cuántos turnos confirmados de esa fecha quedan fuera del horario que AHORA resulta para los barberos a los
     que les cambió: el de employee_id, o (None = cambió el de toda la barbería) todos los que no tienen su propio
     horario especial ese día (a esos el de toda la barbería no les cambia nada). No mira los bloqueos: solo los
-    turnos de trabajo."""
+    turnos de trabajo, con la tolerancia de cierre (Bloque TC)."""
     query = db.query(Appointment).filter(Appointment.date == day_str, Appointment.status == "confirmed")
     if employee_id is not None:
         query = query.filter(Appointment.employee_id == employee_id)

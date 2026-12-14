@@ -276,7 +276,8 @@ def test_navegador_con_el_index_js_viejo_recibe_un_mensaje_para_recargar(api, sh
     ({"service_id": COLOR, "employee_id": None}, 400, "Ningún barbero hace ese servicio."),
     ({"service_id": MASAJE, "employee_id": None}, 400, "Ningún barbero hace ese servicio."),
     ({"time": "13:00"}, 400, "Ese horario está fuera de la jornada del barbero."),
-    ({"time": "12:45"}, 400, "Ese horario está fuera de la jornada del barbero."),     # 12:45 + 30 > 13:00
+    # Bloque TC: Beto (60 min) a las 12:35 terminaría 13:35, más de 30 min después del cierre (13:00)
+    ({"time": "12:35", "employee_id": BETO}, 400, "Ese horario está fuera de la jornada del barbero."),
     ({"date": "2030-06-05", "time": "08:30"}, 422, "Ese horario ya pasó. Elegí otro."),
     ({"date": "2030-06-05", "time": "09:00"}, 422, "Ese horario ya pasó. Elegí otro."),  # justo ahora
     ({"date": "2030-06-04"}, 422, "Ese horario ya pasó. Elegí otro."),

@@ -133,20 +133,24 @@ def test_reserva_fuera_del_especial_rechazada(api, h):
     saved(api, h["ana"], s1=("08:00", "12:00"))
     resp = book(api, time="17:00")                                         # del semanal, ya no
     assert resp.status_code == 400 and resp.json()["detail"] == OUTSIDE
-    resp = book(api, time="11:45")                                         # termina 12:15: se pasa
+    resp = book(api, time="12:00")                                         # empieza al cierre (Bloque TC)
     assert resp.status_code == 400 and resp.json()["detail"] == OUTSIDE
     assert book(api, time="08:00").status_code == 201                      # antes de las 10, sí
 
 
-def test_un_turno_no_cruza_la_union_entre_turno_1_y_turno_2(api, h):
-    """D3: turnos pegados (08:00-10:00 y 10:00-12:00) son dos turnos: un servicio de 60 min no puede ir de
-    09:30 a 10:30, aunque no haya ningún hueco entre los dos."""
+def test_turnos_pegados_un_turno_puede_cruzar_la_union_con_la_tolerancia(api, h):
+    """D3 con el Bloque TC: turnos pegados (08:00-10:00 y 10:00-12:00) siguen siendo dos turnos, pero un servicio
+    de 60 min a las 09:30 ahora SÍ entra: empieza antes del cierre del turno 1 y termina 10:30, dentro de los
+    30 min de tolerancia. El tramo de más (10:00-10:30) se respeta como cualquier otro: no se puede pisar."""
     saved(api, h["beto"], s1=("08:00", "10:00"), s2=("10:00", "12:00"))
-    assert free(api, BETO) == ["08:00", "09:00", "10:00", "11:00"]
-    resp = book(api, employee_id=BETO, time="09:30")
+    assert free(api, BETO) == ["08:00", "09:00", "10:00", "11:00"]         # la grilla no cambia
+    assert book(api, employee_id=BETO, time="09:30").status_code == 201     # termina 10:30: dentro de la tolerancia
+    assert free(api, BETO) == ["08:00", "10:30", "11:30"]                   # 11:30 termina 12:30 (tolerancia)
+    assert book(api, employee_id=BETO, time="09:00").status_code == 409     # pisa el de las 09:30
+    assert book(api, employee_id=BETO, time="10:00").status_code == 409     # pisa el tramo de más (10:00-10:30)
+    assert book(api, employee_id=BETO, time="10:30").status_code == 201
+    resp = book(api, employee_id=BETO, time="11:35")                         # terminaría 12:35: más de 30 min
     assert resp.status_code == 400 and resp.json()["detail"] == OUTSIDE
-    assert book(api, employee_id=BETO, time="09:00").status_code == 201     # termina justo a las 10:00
-    assert book(api, employee_id=BETO, time="10:00").status_code == 201     # empieza justo a las 10:00
 
 
 def test_de_otro_negocio_no_cuenta(api, h):
@@ -401,7 +405,7 @@ def test_afectados_al_guardar_y_al_borrar(api, h):
 
     ana = saved(api, h["ana"], s1=("08:00", "12:00"))
     assert ana["affected_appointments"] == 1                                 # el de las 17 de Ana
-    replaced = saved(api, h["ana"], s1=("08:00", "10:15"))                   # 10:00-10:30 ya no entra
+    replaced = saved(api, h["ana"], s1=("08:00", "10:00"))                   # 10:00 empieza al cierre: no entra
     assert replaced["affected_appointments"] == 2
 
     glob = saved(api, h["dueno"], s1=("09:00", "12:00"), is_global=True)
